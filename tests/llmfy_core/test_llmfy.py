@@ -8,6 +8,8 @@ under the hood — deliberate, since formatting itself is out of scope here
 simplest (non-merging) tool-result behavior.
 """
 
+import threading
+
 import pytest
 
 from llmfy.exception.llmfy_exception import LLMfyException
@@ -486,6 +488,90 @@ class TestNoHistoryLeakageBetweenCalls:
 # ---------------------------------------------------------------------------
 # Async mirrors
 # ---------------------------------------------------------------------------
+
+
+def tool_then_answer_model(*tool_names: str) -> FakeAIModel:
+    """Requests every named tool in one turn, then answers "done"."""
+    calls = [
+        ToolCall(tool_call_id=name, request_call_id="", name=name, arguments={"x": 1})
+        for name in tool_names
+    ]
+    return FakeAIModel(
+        responses=[AIResponse(tool_calls=calls), AIResponse(content="done")]
+    )
+
+
+USER_MESSAGE = [Message(role=Role.USER, content="go")]
+
+
+class TestAsyncTools:
+    @pytest.mark.parametrize(
+        ("method", "contents"),
+        [("ainvoke_with_tools", "go"), ("achat_with_tools", USER_MESSAGE)],
+    )
+    async def test_async_methods_run_async_and_sync_tools(self, method, contents):
+        threads = {}
+
+        @Tool()
+        async def async_tool(x: int) -> str:
+            """Async tool."""
+            threads["async_tool"] = threading.get_ident()
+            return f"async {x}"
+
+        @Tool()
+        def sync_tool(x: int) -> str:
+            """Sync tool."""
+            threads["sync_tool"] = threading.get_ident()
+            return f"sync {x}"
+
+        llm = LLMfy(tool_then_answer_model("async_tool", "sync_tool"))
+        llm.register_tool([async_tool, sync_tool])
+        response = await getattr(llm, method)(contents)
+
+        assert response.result.content == "done"
+        results = [m for m in response.messages if m.role == Role.TOOL]
+        assert [(m.name, m.tool_results) for m in results] == [
+            ("async_tool", ["async 1"]),
+            ("sync_tool", ["sync 1"]),
+        ]
+        assert threads["async_tool"] == threading.get_ident()
+        assert threads["sync_tool"] != threading.get_ident()
+
+    @pytest.mark.parametrize(
+        ("method", "contents"),
+        [("ainvoke_with_tools", "go"), ("achat_with_tools", USER_MESSAGE)],
+    )
+    async def test_async_tool_error_is_wrapped(self, method, contents):
+        @Tool()
+        async def broken(x: int) -> str:
+            """Always fails."""
+            raise ValueError("boom")
+
+        llm = LLMfy(tool_then_answer_model("broken"))
+        llm.register_tool([broken])
+        with pytest.raises(LLMfyException, match="boom") as exc_info:
+            await getattr(llm, method)(contents)
+        assert isinstance(exc_info.value.__cause__, ValueError)
+
+    async def test_unregistered_tool_raises(self):
+        llm = LLMfy(tool_then_answer_model("mystery_tool"))
+        with pytest.raises(LLMfyException, match="Tool not found"):
+            await llm.ainvoke_with_tools("go")
+
+    @pytest.mark.parametrize(
+        ("method", "contents"),
+        [("invoke_with_tools", "go"), ("chat_with_tools", USER_MESSAGE)],
+    )
+    def test_sync_methods_reject_async_tools(self, method, contents):
+        @Tool()
+        async def async_tool(x: int) -> str:
+            """Async tool."""
+            return "never"
+
+        llm = LLMfy(tool_then_answer_model("async_tool"))
+        llm.register_tool([async_tool])
+        with pytest.raises(LLMfyException, match="achat_with_tools"):
+            getattr(llm, method)(contents)
 
 
 class TestAsyncMethods:
