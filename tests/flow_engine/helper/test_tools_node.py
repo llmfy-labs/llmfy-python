@@ -7,7 +7,12 @@ FlowEngine and `ToolRegistry` — their external contract (constructing
 unchanged under the rewritten async execution model.
 """
 
-from llmfy.flow_engine.helper.tools_node.tools_node import tools_node, tools_stream_node
+from llmfy.flow_engine.helper.tools_node.tools_node import (
+    atools_node,
+    atools_stream_node,
+    tools_node,
+    tools_stream_node,
+)
 from llmfy.flow_engine.stream.tool_node_stream_response import ToolNodeStreamType
 from llmfy.llmfy_core.messages.message import Message
 from llmfy.llmfy_core.messages.role import Role
@@ -91,3 +96,52 @@ class TestToolsStreamNode:
         registry = make_registry()
 
         assert list(tools_stream_node(messages, registry)) == []
+
+
+@Tool()
+async def async_add(a: int, b: int) -> int:
+    """Add two numbers asynchronously."""
+    return a + b
+
+
+def mixed_tool_calls() -> tuple[list[Message], ToolRegistry]:
+    """One async and one sync tool call in a single assistant message."""
+    message = assistant_with_tool_call("tc1")
+    message.tool_calls += assistant_with_tool_call("tc2").tool_calls  # type: ignore
+    message.tool_calls[0].name = "async_add"  # type: ignore
+    return [message], ToolRegistry(funcs=[async_add, add], model=FakeAIModel())
+
+
+class TestAsyncToolsNode:
+    async def test_runs_async_and_sync_tools_in_call_order(self):
+        messages, registry = mixed_tool_calls()
+
+        results = await atools_node(messages, registry)
+
+        assert [(r.role, r.tool_call_id, r.name, r.tool_results) for r in results] == [
+            (Role.TOOL, "tc1", "async_add", ["3"]),
+            (Role.TOOL, "tc2", "add", ["3"]),
+        ]
+
+    async def test_no_tool_calls_returns_empty_list(self):
+        messages = [Message(role=Role.ASSISTANT, content="hi")]
+        assert await atools_node(messages, make_registry()) == []
+
+
+class TestAsyncToolsStreamNode:
+    async def test_yields_executing_then_result_for_each_call(self):
+        messages, registry = mixed_tool_calls()
+
+        events = [e async for e in atools_stream_node(messages, registry)]
+
+        assert [(e.type, e.name) for e in events] == [
+            (ToolNodeStreamType.EXECUTING, "async_add"),
+            (ToolNodeStreamType.RESULT, "async_add"),
+            (ToolNodeStreamType.EXECUTING, "add"),
+            (ToolNodeStreamType.RESULT, "add"),
+        ]
+        assert events[1].result.tool_results == ["3"]  # type: ignore
+
+    async def test_no_tool_calls_yields_nothing(self):
+        messages = [Message(role=Role.ASSISTANT, content="hi")]
+        assert [e async for e in atools_stream_node(messages, make_registry())] == []

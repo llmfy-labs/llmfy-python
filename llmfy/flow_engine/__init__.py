@@ -8,6 +8,8 @@ from .edge import Edge
 from .execution import FlowEngineHooks, RetryPolicy, Send
 from .flow_engine import FlowEngine
 from .helper import (
+    atools_node,
+    atools_stream_node,
     tool_trim_messages,
     tools_node,
     tools_stream_node,
@@ -38,6 +40,8 @@ __all__ = [
     "RetryPolicy",
     "FlowEngineHooks",
     "Send",
+    "atools_node",
+    "atools_stream_node",
     "tools_node",
     "tools_stream_node",
     "tool_trim_messages",

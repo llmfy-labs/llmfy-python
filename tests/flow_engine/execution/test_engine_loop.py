@@ -7,6 +7,9 @@ behave as configured, and hooks fire.
 
 import asyncio
 import dataclasses
+import threading
+import time
+from contextvars import ContextVar
 
 import pytest
 
@@ -361,6 +364,143 @@ class TestTimeout:
 
         assert exc_info.value.node_name == "slow"
         assert exc_info.value.timeout_seconds == 0.01
+
+
+def single_node_loop(func, **node_options) -> EngineLoop:
+    """START -> "n" -> END."""
+    nodes = make_nodes(n=(func, node_options))
+    edges = [Edge(START, "n"), Edge("n", END)]
+    return EngineLoop(nodes, build_graph(nodes, edges), reducers={})
+
+
+class TestSyncNodesRunInWorkerThreads:
+    async def test_sync_node_and_generator_run_off_the_event_loop_thread(self):
+        threads = {}
+
+        def plain(state):
+            threads["plain"] = threading.get_ident()
+            return {"x": 1}
+
+        def gen(state):
+            threads["gen"] = threading.get_ident()
+            yield NodeStreamResponse(type=NodeStreamType.STREAM, content="hi")
+            yield NodeStreamResponse(type=NodeStreamType.RESULT, state={"y": 2})
+
+        nodes = make_nodes(plain=plain, gen=(gen, {"stream": True}))
+        edges = [Edge(START, "plain"), Edge("plain", "gen"), Edge("gen", END)]
+        loop = EngineLoop(nodes, build_graph(nodes, edges), reducers={})
+
+        ctx = ExecutionContext(session_id="s1", state={})
+        events = await drain(loop.run(ctx, "plain"))
+
+        assert ctx.state == {"x": 1, "y": 2}
+        assert [e.content for e in events if e.type == "node_stream"] == ["hi"]
+        assert set(threads) == {"plain", "gen"}
+        assert threading.get_ident() not in threads.values()
+
+    async def test_static_fan_out_of_sync_nodes_runs_concurrently(self):
+        # Each branch waits for the other, so this only passes if both are
+        # running at the same time; one after another, the barrier raises.
+        barrier = threading.Barrier(2, timeout=2)
+
+        async def fetch(state):
+            return {}
+
+        def a(state):
+            barrier.wait()
+            return {"a": 1}
+
+        def b(state):
+            barrier.wait()
+            return {"b": 1}
+
+        nodes = make_nodes(fetch=fetch, a=a, b=b)
+        edges = [
+            Edge(START, "fetch"),
+            Edge("fetch", ["a", "b"]),
+            Edge("a", END),
+            Edge("b", END),
+        ]
+        loop = EngineLoop(nodes, build_graph(nodes, edges), reducers={})
+
+        ctx = ExecutionContext(session_id="s1", state={})
+        await drain(loop.run(ctx, "fetch"))
+
+        assert ctx.state == {"a": 1, "b": 1}
+
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_timeout_applies_and_late_writes_do_not_reach_the_state(self, stream):
+        release, finished = threading.Event(), threading.Event()
+
+        def work(state):
+            release.wait(2)
+            state["late"] = True
+            finished.set()
+
+        def slow(state):
+            work(state)
+            return {}
+
+        def slow_gen(state):
+            work(state)
+            yield NodeStreamResponse(type=NodeStreamType.RESULT, state={})
+
+        loop = single_node_loop(
+            slow_gen if stream else slow, stream=stream, timeout=0.01
+        )
+        ctx = ExecutionContext(session_id="s1", state={})
+        with pytest.raises(NodeTimeoutException):
+            await drain(loop.run(ctx, "n"))
+
+        # The abandoned thread keeps running, but only sees its own copy.
+        release.set()
+        assert await asyncio.to_thread(finished.wait, 2)
+        assert ctx.state == {}
+
+    async def test_sync_node_exceptions_are_retried_with_the_original_type(self):
+        calls = 0
+
+        def flaky(state):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise ConnectionError("transient")
+            return {"ok": True}
+
+        loop = single_node_loop(
+            flaky, retry=RetryPolicy(max_attempts=2, retry_on=(ConnectionError,))
+        )
+        ctx = ExecutionContext(session_id="s1", state={})
+        await drain(loop.run(ctx, "n"))
+
+        assert calls == 2
+        assert ctx.state == {"ok": True}
+
+    async def test_sync_node_sees_context_vars_set_by_the_caller(self):
+        var: ContextVar[str] = ContextVar("var", default="unset")
+        loop = single_node_loop(lambda state: {"seen": var.get()})
+
+        var.set("caller")
+        ctx = ExecutionContext(session_id="s1", state={})
+        await drain(loop.run(ctx, "n"))
+
+        assert ctx.state == {"seen": "caller"}
+
+    async def test_event_loop_stays_responsive_while_a_sync_node_blocks(self):
+        def block(state):
+            time.sleep(0.1)
+            return {}
+
+        loop = single_node_loop(block)
+        ctx = ExecutionContext(session_id="s1", state={})
+        run = asyncio.create_task(drain(loop.run(ctx, "n")))
+        ticks = 0
+        while not run.done():
+            await asyncio.sleep(0.005)
+            ticks += 1
+        await run
+
+        assert ticks >= 3
 
 
 class TestHooks:

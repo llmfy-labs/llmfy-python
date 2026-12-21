@@ -1,5 +1,6 @@
 import os
 import re
+import threading
 import warnings
 from typing import Any
 
@@ -12,6 +13,11 @@ from llmfy.llmfy_core.llms.openai.openai_pricing_list import OPENAI_PRICING
 from llmfy.llmfy_core.model_backend import ModelBackend
 from llmfy.llmfy_core.service_provider import ServiceProvider
 from llmfy.llmfy_core.service_type import ServiceType
+
+# One tracker can be updated from several threads at once (e.g. parallel sync
+# FlowEngine nodes). Module-level rather than per-instance so `LLMfyUsage`
+# stays picklable and deep-copyable.
+_UPDATE_LOCK = threading.Lock()
 
 
 class LLMfyUsage:
@@ -459,33 +465,34 @@ class LLMfyUsage:
                 for `ServiceType.EMBEDDING` — embedding models have no API-variant
                 split, so dispatch only needs to know the vendor.
         """
-        match type:
-            case ServiceType.LLM:
-                match backend:
-                    case ModelBackend.OPENAI_CHAT:
-                        self.__openai_chat_update(model=model, usage=usage)
-                    case ModelBackend.OPENAI_RESPONSES:
-                        self.__openai_responses_update(model=model, usage=usage)
-                    case ModelBackend.BEDROCK_CONVERSE:
-                        self.__bedrock_converse_update(model=model, usage=usage)
-                    case ModelBackend.GOOGLE_GENERATE:
-                        self.__googleai_update(model=model, usage=usage)
-                    case ModelBackend.ANTHROPIC_MESSAGES:
-                        self.__anthropic_messages_update(model=model, usage=usage)
-                    case _:
-                        pass
-            case ServiceType.EMBEDDING:
-                match provider:
-                    case ServiceProvider.OPENAI:
-                        self.__openai_embedding_update(model=model, usage=usage)
-                    case ServiceProvider.BEDROCK:
-                        self.__bedrock_embedding_update(model=model, usage=usage)
-                    case ServiceProvider.GOOGLE:
-                        self.__googleai_embedding_update(model=model, usage=usage)
-                    case _:
-                        pass
-            case _:
-                pass
+        with _UPDATE_LOCK:
+            match type:
+                case ServiceType.LLM:
+                    match backend:
+                        case ModelBackend.OPENAI_CHAT:
+                            self.__openai_chat_update(model=model, usage=usage)
+                        case ModelBackend.OPENAI_RESPONSES:
+                            self.__openai_responses_update(model=model, usage=usage)
+                        case ModelBackend.BEDROCK_CONVERSE:
+                            self.__bedrock_converse_update(model=model, usage=usage)
+                        case ModelBackend.GOOGLE_GENERATE:
+                            self.__googleai_update(model=model, usage=usage)
+                        case ModelBackend.ANTHROPIC_MESSAGES:
+                            self.__anthropic_messages_update(model=model, usage=usage)
+                        case _:
+                            pass
+                case ServiceType.EMBEDDING:
+                    match provider:
+                        case ServiceProvider.OPENAI:
+                            self.__openai_embedding_update(model=model, usage=usage)
+                        case ServiceProvider.BEDROCK:
+                            self.__bedrock_embedding_update(model=model, usage=usage)
+                        case ServiceProvider.GOOGLE:
+                            self.__googleai_embedding_update(model=model, usage=usage)
+                        case _:
+                            pass
+                case _:
+                    pass
 
     def __openai_chat_update(
         self,

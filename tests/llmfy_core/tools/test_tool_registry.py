@@ -1,5 +1,7 @@
 """Unit tests for llmfy/llmfy_core/tools/tool_registry.py."""
 
+import threading
+
 import pytest
 
 from llmfy.exception.llmfy_exception import LLMfyException
@@ -112,3 +114,32 @@ class TestExecuteTool:
         registry = ToolRegistry([get_weather], FakeModel())  # type: ignore
         with pytest.raises(TypeError):
             registry.execute_tool("get_weather", {})
+
+
+class TestAexecuteTool:
+    async def test_awaits_async_tool_on_the_event_loop_thread(self):
+        @Tool()
+        async def where(x: int) -> tuple:
+            """Report the running thread."""
+            return x, threading.get_ident()
+
+        registry = ToolRegistry([where], FakeModel())
+        value, thread_id = await registry.aexecute_tool("where", {"x": 1})
+        assert value == 1
+        assert thread_id == threading.get_ident()
+
+    async def test_runs_sync_tool_in_a_worker_thread(self):
+        @Tool()
+        def where(x: int) -> tuple:
+            """Report the running thread."""
+            return x, threading.get_ident()
+
+        registry = ToolRegistry([where], FakeModel())
+        value, thread_id = await registry.aexecute_tool("where", {"x": 1})
+        assert value == 1
+        assert thread_id != threading.get_ident()
+
+    async def test_unregistered_tool_raises(self):
+        registry = ToolRegistry([], FakeModel())
+        with pytest.raises(LLMfyException, match="Tool not found"):
+            await registry.aexecute_tool("does_not_exist", {})

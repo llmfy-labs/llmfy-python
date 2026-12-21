@@ -1,5 +1,9 @@
 """Unit tests for llmfy/llmfy_core/usage/llmfy_usage.py."""
 
+import copy
+import threading
+import time
+
 import pytest
 
 from llmfy.exception.llmfy_exception import LLMfyException
@@ -636,3 +640,40 @@ class TestReset:
         assert usage.details == []
         assert usage.raw_usages == []
         assert "m" in usage.openai_pricing  # pricing persists across reset
+
+
+# ---------------------------------------------------------------------------
+# Thread safety
+# ---------------------------------------------------------------------------
+
+
+class TestThreadSafety:
+    def test_concurrent_updates_never_interleave(self, monkeypatch):
+        usage = LLMfyUsage()
+        active = 0
+        max_active = 0
+
+        def slow_update(model, usage):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            time.sleep(0.01)
+            active -= 1
+
+        monkeypatch.setattr(usage, "_LLMfyUsage__openai_chat_update", slow_update)
+        threads = [
+            threading.Thread(
+                target=usage.update,
+                args=(ServiceType.LLM, "m", {}, ModelBackend.OPENAI_CHAT),
+            )
+            for _ in range(5)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert max_active == 1
+
+    def test_usage_can_be_deep_copied(self):
+        assert copy.deepcopy(LLMfyUsage()).total_request == 0

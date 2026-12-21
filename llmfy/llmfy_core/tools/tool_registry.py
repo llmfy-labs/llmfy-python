@@ -1,3 +1,5 @@
+import asyncio
+import inspect
 from collections.abc import Callable
 from typing import Any
 
@@ -45,8 +47,19 @@ class ToolRegistry:
         """Get all tool definitions registered with this framework."""
         return list(self._tool_definitions.values())
 
-    def execute_tool(self, name: str, arguments: dict[str, Any]) -> Any:
-        """Execute a registered tool."""
+    def _get_tool(self, name: str) -> Callable:
         if name not in self._tools:
             raise LLMfyException(f"Tool not found: {name}")
-        return self._tools[name](**arguments)
+        return self._tools[name]
+
+    def execute_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        """Execute a registered tool."""
+        return self._get_tool(name)(**arguments)
+
+    async def aexecute_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        """Async version of `execute_tool`: awaits an `async def` tool, and
+        runs a sync tool in a worker thread so it doesn't block the event loop."""
+        tool = self._get_tool(name)
+        if inspect.iscoroutinefunction(tool):
+            return await tool(**arguments)
+        return await asyncio.to_thread(tool, **arguments)
