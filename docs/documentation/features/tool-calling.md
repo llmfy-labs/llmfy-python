@@ -68,3 +68,24 @@ Output:
 response = agent.invoke_with_tools("What is the time and weather in London?")
 print(f"\n>> {response.result.content}\n")
 ```
+
+---
+
+## Async Tools
+
+`achat_with_tools` and `ainvoke_with_tools` accept both `async def` and sync tools:
+
+```python linenums="1"
+@Tool()
+async def search_docs(query: str) -> str:
+    return await search_client.search(query)
+
+agent.register_tool([search_docs, get_current_time])
+response = await agent.achat_with_tools(messages)
+```
+
+- An `async def` tool is awaited on the event loop.
+- A sync tool runs in a worker thread, so it doesn't block the event loop. It must not rely on thread-bound objects (e.g. a default `sqlite3` connection opened elsewhere) or on a running event loop, and any client it shares across requests must be thread-safe.
+- Tool calls from one turn run one after another.
+
+The sync methods, `chat_with_tools` and `invoke_with_tools`, raise `LLMfyException` if the model calls an `async def` tool.

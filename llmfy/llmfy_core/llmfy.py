@@ -1,3 +1,4 @@
+import inspect
 import re
 import uuid
 from collections.abc import (
@@ -27,6 +28,7 @@ from llmfy.llmfy_core.retry.retry_runner import (
     stream_with_retry,
 )
 from llmfy.llmfy_core.tools.tool import Tool
+from llmfy.llmfy_core.tools.tool_registry import acall_tool
 
 
 class LLMfy:
@@ -160,11 +162,10 @@ class LLMfy:
             return open_stream()
         return astream_with_retry(self.retry, self.__model_label(), open_stream)
 
-    def __execute_tool(self, name: str, arguments: dict[str, Any]) -> Any:
-        """Execute a registered tool."""
+    def __get_tool(self, name: str) -> Callable:
         if name not in self._tools:
             raise LLMfyException(f"Tool not found: {name}")
-        return self._tools[name](**arguments)
+        return self._tools[name]
 
     def __render_template(self, template: str, variables: dict) -> str:
         """
@@ -296,17 +297,40 @@ class LLMfy:
         self, messages_temp: MessageBufferBuilder, tool_calls: list[ToolCall]
     ) -> None:
         """Execute each requested tool call and append its result to
-        `messages_temp`. Shared by the sync and async tool-calling loops."""
+        `messages_temp`, for the sync tool-calling loops."""
         for tool_call in tool_calls:
-            result = self.__execute_tool(tool_call.name, tool_call.arguments)
-            messages_temp.add_tool_message(
-                id=str(uuid.uuid4()),
-                request_call_id=tool_call.request_call_id,
-                tool_call_id=tool_call.tool_call_id,
-                name=tool_call.name,
-                result=str(result),
-                backend=self.model.backend,
+            tool = self.__get_tool(tool_call.name)
+            if inspect.iscoroutinefunction(tool):
+                raise LLMfyException(
+                    f"Tool '{tool_call.name}' is `async def`; use "
+                    "`ainvoke_with_tools` or `achat_with_tools`."
+                )
+            self.__add_tool_result(
+                messages_temp, tool_call, tool(**tool_call.arguments)
             )
+
+    async def __arun_tool_calls(
+        self, messages_temp: MessageBufferBuilder, tool_calls: list[ToolCall]
+    ) -> None:
+        """Async version of `__run_tool_calls`, for both `async def` and sync
+        tools. Calls still run one after another."""
+        for tool_call in tool_calls:
+            result = await acall_tool(
+                self.__get_tool(tool_call.name), tool_call.arguments
+            )
+            self.__add_tool_result(messages_temp, tool_call, result)
+
+    def __add_tool_result(
+        self, messages_temp: MessageBufferBuilder, tool_call: ToolCall, result: Any
+    ) -> None:
+        messages_temp.add_tool_message(
+            id=str(uuid.uuid4()),
+            request_call_id=tool_call.request_call_id,
+            tool_call_id=tool_call.tool_call_id,
+            name=tool_call.name,
+            result=str(result),
+            backend=self.model.backend,
+        )
 
     def invoke(self, contents: str | list[Content], **kwargs) -> GenerationResponse:
         """
@@ -758,7 +782,10 @@ class LLMfy:
     async def ainvoke_with_tools(
         self, contents: str | list[Content], **kwargs
     ) -> GenerationResponse:
-        """Async version of `invoke_with_tools`. See `invoke_with_tools` for behavior/args."""
+        """Async version of `invoke_with_tools`. See `invoke_with_tools` for behavior/args.
+
+        Tools may be `async def` or sync; a sync tool runs in a worker thread.
+        """
         try:
             messages_temp = MessageBufferBuilder()
             self.__prepare_invoke_history(messages_temp, contents, **kwargs)
@@ -771,9 +798,7 @@ class LLMfy:
                         id=str(uuid.uuid4()),
                         tool_calls=response.tool_calls,
                     )
-                    # Tool functions themselves stay sync (arbitrary user code —
-                    # not every tool implementation is async-safe to await).
-                    self.__run_tool_calls(messages_temp, response.tool_calls)
+                    await self.__arun_tool_calls(messages_temp, response.tool_calls)
                     continue
 
                 messages_temp.add_assistant_message(
@@ -884,7 +909,10 @@ class LLMfy:
     async def achat_with_tools(
         self, messages: list[Message], **kwargs
     ) -> GenerationResponse:
-        """Async version of `chat_with_tools`. See `chat_with_tools` for behavior/args."""
+        """Async version of `chat_with_tools`. See `chat_with_tools` for behavior/args.
+
+        Tools may be `async def` or sync; a sync tool runs in a worker thread.
+        """
         try:
             messages_temp = MessageBufferBuilder()
             self.__prepare_chat_history(messages_temp, messages, **kwargs)
@@ -897,9 +925,7 @@ class LLMfy:
                         id=str(uuid.uuid4()),
                         tool_calls=response.tool_calls,
                     )
-                    # Tool functions themselves stay sync (arbitrary user code —
-                    # not every tool implementation is async-safe to await).
-                    self.__run_tool_calls(messages_temp, response.tool_calls)
+                    await self.__arun_tool_calls(messages_temp, response.tool_calls)
                     continue
 
                 messages_temp.add_assistant_message(

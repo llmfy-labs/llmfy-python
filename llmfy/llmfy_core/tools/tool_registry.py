@@ -8,6 +8,14 @@ from llmfy.llmfy_core.llms.base_ai_model import BaseAIModel
 from llmfy.llmfy_core.tools.tool import Tool
 
 
+async def acall_tool(tool: Callable, arguments: dict[str, Any]) -> Any:
+    """Call a tool from async code: await an `async def` tool, or run a sync
+    tool in a worker thread so it doesn't block the event loop."""
+    if inspect.iscoroutinefunction(tool):
+        return await tool(**arguments)
+    return await asyncio.to_thread(tool, **arguments)
+
+
 class ToolRegistry:
     """
     TollRegistry class.
@@ -57,9 +65,6 @@ class ToolRegistry:
         return self._get_tool(name)(**arguments)
 
     async def aexecute_tool(self, name: str, arguments: dict[str, Any]) -> Any:
-        """Async version of `execute_tool`: awaits an `async def` tool, and
-        runs a sync tool in a worker thread so it doesn't block the event loop."""
-        tool = self._get_tool(name)
-        if inspect.iscoroutinefunction(tool):
-            return await tool(**arguments)
-        return await asyncio.to_thread(tool, **arguments)
+        """Async version of `execute_tool`, for both `async def` and sync tools
+        (see `acall_tool`)."""
+        return await acall_tool(self._get_tool(name), arguments)
