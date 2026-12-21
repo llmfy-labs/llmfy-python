@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Node sync di FlowEngine: sebelum dan sesudah</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #eef3f1;
+  --panel: #ffffff;
+  --ink: #1f212a;
+  --muted: #56606a;
+  --line: #cdd8d4;
+  --track: #e4ebe8;
+  --go: #0b7d61;
+  --go-fill: #12b88a;
+  --block: #b93f0c;
+  --block-fill: #f2703a;
+  --on-fill: #14161c;
+  --font: "Avenir Next", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1f212a;
+    --panel: #282b36;
+    --ink: #f1f5f4;
+    --muted: #a9b4b9;
+    --line: #3f4452;
+    --track: #333744;
+    --go: #2fe0ae;
+    --go-fill: #0fd9a0;
+    --block: #ff9668;
+    --block-fill: #ff8350;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.55 var(--font);
+}
+main { max-width: 1120px; margin: 0 auto; padding: 40px 24px 64px; }
+h1 { font-size: clamp(1.75rem, 4.2vw, 2.75rem); line-height: 1.12; letter-spacing: -0.02em; margin: 0 0 12px; max-width: 20ch; text-wrap: balance; }
+h2 { font-size: 1.25rem; line-height: 1.3; margin: 0; }
+p { margin: 0; max-width: 66ch; }
+code { font-family: var(--mono); font-size: 0.9em; }
+.lead { color: var(--muted); }
+
+/* Controls stay in reach while both panels are compared. */
+.controls {
+  position: sticky; top: 0; z-index: 2;
+  margin: 28px 0 20px; padding: 14px 0;
+  background: var(--bg);
+  border-bottom: 2px solid var(--ink);
+}
+.row { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: end; }
+.play-row { display: flex; gap: 14px; align-items: center; margin-top: 12px; }
+.field { display: grid; gap: 4px; font-size: 0.875rem; }
+.field output, .clock { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.clock { min-width: 8ch; text-align: right; font-size: 0.875rem; }
+fieldset { border: 0; margin: 0; padding: 0; }
+legend { padding: 0; margin-bottom: 4px; font-size: 0.875rem; }
+.seg { display: flex; border: 2px solid var(--ink); }
+.seg label { cursor: pointer; }
+.seg input { position: absolute; opacity: 0; }
+.seg span { display: block; padding: 5px 12px; font: 600 0.875rem/1.4 var(--mono); }
+.seg input:checked + span { background: var(--ink); color: var(--bg); }
+.seg input:focus-visible + span { outline: 3px solid var(--go-fill); outline-offset: 3px; }
+input[type="range"] { accent-color: var(--go-fill); width: 150px; height: 24px; margin: 0; }
+input[type="checkbox"] { accent-color: var(--go-fill); width: 16px; height: 16px; margin: 0 6px 0 0; vertical-align: -2px; }
+#scrub { flex: 1; width: auto; min-width: 0; }
+button {
+  font: 700 0.9375rem/1 var(--font); color: #14161c; background: #0fd9a0;
+  border: 0; padding: 12px 18px; min-width: 88px; cursor: pointer;
+}
+button:hover { background: #3be7b7; }
+:focus-visible { outline: 3px solid var(--go-fill); outline-offset: 3px; }
+
+.panel { background: var(--panel); padding: 20px 22px 18px; margin-bottom: 18px; }
+.panel header { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
+.panel header code { color: var(--muted); overflow-wrap: anywhere; }
+.total { margin-left: auto; font: 700 1.5rem/1.2 var(--mono); font-variant-numeric: tabular-nums; }
+.total small { font: 400 0.875rem var(--font); color: var(--muted); }
+.stage { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 26px; margin: 14px 0 10px; align-items: center; }
+.stage svg { display: block; width: 100%; }
+.timeline { cursor: ew-resize; touch-action: pan-y; }
+.say { min-height: 3.1em; }
+.wait { color: var(--muted); font-size: 0.875rem; }
+.wait b { color: var(--ink); font-family: var(--mono); }
+svg text { font-family: var(--font); fill: var(--ink); font-size: 12px; }
+svg .m { fill: var(--muted); }
+svg .on { fill: var(--on-fill); font-weight: 600; }
+
+.notes { margin-top: 44px; display: grid; gap: 22px; }
+.notes ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 20px; }
+.notes li { border-top: 1px solid var(--line); padding-top: 14px; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 8px 28px; }
+.notes h3 { font-size: 1rem; margin: 0; }
+pre { margin: 0; padding: 12px 14px; background: var(--panel); overflow-x: auto; font: 0.8125rem/1.6 var(--mono); }
+.notes li p { color: var(--muted); }
+.foot { margin-top: 36px; color: var(--muted); font-size: 0.875rem; }
+
+@media (max-width: 720px) {
+  main { padding: 28px 16px 48px; }
+  .controls { position: static; }
+  .panel { padding: 16px 14px; }
+  .stage { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .graph { max-width: 210px; }
+  .total { margin-left: 0; width: 100%; }
+  .notes li { grid-template-columns: minmax(0, 1fr); }
+  .field, input[type="range"] { width: 100%; }
+}
+</style>
+</head>
+<body>
+<main>
+  <h1>Node sync tidak lagi menahan event loop</h1>
+  <p class="lead">Dua cabang paralel, <code>cari_fakta</code> dan <code>cari_opini</code>, dijalankan oleh FlowEngine versi lama dan versi baru. Ubah durasinya, nyalakan timeout, lalu geser waktunya untuk melihat apa yang terjadi pada request lain.</p>
+
+  <section class="controls" aria-label="Kontrol simulasi">
+    <div class="row">
+      <fieldset>
+        <legend>Jenis node</legend>
+        <div class="seg">
+          <label><input type="radio" name="kind" value="sync" checked><span>def</span></label>
+          <label><input type="radio" name="kind" value="async"><span>async def</span></label>
+        </div>
+      </fieldset>
+      <label class="field"><span>cari_fakta: <output id="aOut"></output></span>
+        <input type="range" id="a" min="100" max="1000" step="50" value="500"></label>
+      <label class="field"><span>cari_opini: <output id="bOut"></output></span>
+        <input type="range" id="b" min="100" max="1000" step="50" value="500"></label>
+      <div class="field"><label><input type="checkbox" id="useT">timeout: <output id="tOut"></output></label>
+        <input type="range" id="T" min="100" max="900" step="50" value="300" aria-label="Lama timeout"></div>
+    </div>
+    <div class="play-row">
+      <button id="play" type="button">Putar</button>
+      <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Posisi waktu">
+      <span class="clock" id="clock"></span>
+    </div>
+  </section>
+
+  <section class="panel" id="before" aria-labelledby="h-before">
+    <header><h2 id="h-before">Sebelum</h2><code class="how"></code><span class="total"></span></header>
+    <div class="stage"><div class="graph"></div><div class="timeline"></div></div>
+    <p class="say"></p><p class="wait"></p>
+  </section>
+
+  <section class="panel" id="after" aria-labelledby="h-after">
+    <header><h2 id="h-after">Sesudah</h2><code class="how"></code><span class="total"></span></header>
+    <div class="stage"><div class="graph"></div><div class="timeline"></div></div>
+    <p class="say"></p><p class="wait"></p>
+  </section>
+
+  <section class="notes" aria-labelledby="h-notes">
+    <h2 id="h-notes">Yang perlu disesuaikan di node sync</h2>
+    <ul>
+      <li>
+        <div><h3>Kembalikan update, jangan tulis ke state</h3>
+        <p>Node sync menerima salinan dangkal. Nilai yang hanya ditulis ke <code>state</code> akan hilang.</p></div>
+<pre>def node(state):
+    state["skor"] = 10      # tidak berpengaruh
+    return {"skor": 10}     # ini yang dipakai</pre>
+      </li>
+      <li>
+        <div><h3>Siapkan efek samping untuk retry</h3>
+        <p>Thread yang kena timeout tidak bisa dihentikan. Dengan retry, dua percobaan bisa berjalan bersamaan.</p></div>
+<pre>flow.add_node(
+    "kirim", kirim_email, timeout=2,
+    retry=RetryPolicy(max_attempts=2),
+)  # email bisa terkirim dua kali</pre>
+      </li>
+      <li>
+        <div><h3>Pakai async def untuk tetap di event loop</h3>
+        <p>Ini jalan keluar untuk kode yang tidak aman antar-thread atau butuh event loop.</p></div>
+<pre>async def node(state):
+    jawaban = await llm.achat(state["messages"])
+    return {"messages": [jawaban.messages[-1]]}</pre>
+      </li>
+    </ul>
+  </section>
+
+  <p class="foot">Animasi ini adalah model yang disederhanakan, bukan rekaman eksekusi. Pada pengukuran nyata, dua cabang <code>time.sleep(0.5)</code> turun dari 1,01 detik menjadi 0,51 detik.</p>
+</main>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const NAMES = ["cari_fakta", "cari_opini"];
+const PLAY_RATE = 0.25; // 1 detik simulasi diputar dalam 4 detik
+let t = 0, playing = false, lastFrame = 0, view;
+
+const ms = v => `${Math.round(v)} ms`;
+const sec = v => `${(v / 1000).toFixed(2).replace(".", ",")} dtk`;
+
+/* ---------- Model penjadwalan ---------- */
+function simulate(version, { kind, dur, T }) {
+  // Versi lama memanggil node sync langsung di event loop: berurutan, tanpa timeout.
+  if (version === "before" && kind === "sync") {
+    const total = dur[0] + dur[1];
+    return {
+      inline: true, blocked: total, end: total, failed: false,
+      nodes: [{ s: 0, e: dur[0], stop: dur[0] }, { s: dur[0], e: total, stop: total }],
+    };
+  }
+  // Selain itu kedua node mulai bersamaan, di luar event loop.
+  const failed = dur.some(d => d > T);
+  return {
+    inline: false, blocked: 0, failed,
+    end: failed ? T : Math.max(...dur),
+    nodes: dur.map(d => ({
+      s: 0, e: Math.min(d, T), timedOut: d > T,
+      stop: kind === "sync" ? d : Math.min(d, T), // thread tidak bisa dihentikan
+    })),
+  };
+}
+
+function readView() {
+  const kind = $("input[name=kind]:checked").value;
+  const dur = [+$("#a").value, +$("#b").value];
+  const T = $("#useT").checked ? +$("#T").value : Infinity;
+  const p = { kind, dur, T };
+  const sims = { before: simulate("before", p), after: simulate("after", p) };
+  const last = Math.max(...Object.values(sims).flatMap(s => [s.end, ...s.nodes.map(n => n.stop)]));
+  const horizon = Math.ceil((last * 1.08) / 50) * 50;
+  const step = horizon > 1300 ? 200 : 100;
+  const pings = [];
+  for (let at = step / 2; at < horizon; at += step) pings.push(at);
+  return { ...p, sims, horizon, step, pings };
+}
+
+const release = (sim, at) => (at < sim.blocked ? sim.blocked : at);
+
+function nodeState(sim, i) {
+  const n = sim.nodes[i];
+  if (t < n.s) return "queue";
+  if (t < n.e) return "run";
+  return n.timedOut ? "timeout" : "done";
+}
+
+/* ---------- Gambar graf ---------- */
+function drawGraph(sim) {
+  const label = { queue: "antre", run: "berjalan", done: "selesai", timeout: "timeout" };
+  const box = (x, y, w, name, state, sub) => {
+    const hot = state === "run" && sim.inline;
+    const fill = state === "run" ? (hot ? "var(--block-fill)" : "var(--go-fill)") : "var(--panel)";
+    const stroke = state === "timeout" || hot ? "var(--block)"
+      : state === "run" || state === "done" ? "var(--go)" : "var(--muted)";
+    const cls = state === "run" ? "on" : "";
+    return `<rect x="${x}" y="${y}" width="${w}" height="42" fill="${fill}" stroke="${stroke}" stroke-width="2"
+        ${state === "queue" || state === "idle" ? 'stroke-dasharray="4 4"' : ""}/>
+      <text x="${x + w / 2}" y="${y + 18}" text-anchor="middle" class="${cls}" style="font-weight:600">${name}</text>
+      <text x="${x + w / 2}" y="${y + 33}" text-anchor="middle" class="${cls || "m"}">${sub}</text>`;
+  };
+  const over = t >= sim.end;
+  const joinState = over && !sim.failed ? "done" : "idle";
+  const joinText = over ? (sim.failed ? "tidak jalan" : "selesai") : "menunggu";
+  const [A, B] = [0, 1].map(i => nodeState(sim, i));
+  return `<svg viewBox="0 0 210 190" role="img" aria-label="Graf: ambil, lalu cari_fakta dan cari_opini paralel, lalu gabung">
+    <path d="M105 42V58H49V74M105 58H161V74M49 116V132H161V116M105 132V148" fill="none" stroke="var(--muted)" stroke-width="2"/>
+    ${box(55, 1, 100, "ambil", "done", "selesai")}
+    ${box(1, 74, 98, NAMES[0], A, label[A])}
+    ${box(111, 74, 98, NAMES[1], B, label[B])}
+    ${box(55, 147, 100, "gabung", joinState, joinText)}
+  </svg>`;
+}
+
+/* ---------- Gambar garis waktu ---------- */
+function drawTimeline(id, sim, width) {
+  const { kind, horizon, pings, step, T } = view;
+  const W = Math.max(width, 260), x = v => (v / horizon) * (W - 14) + 4;
+  const ROW = 8, laneTop = 28 + pings.length * ROW + 12, LANE = 46;
+  const barY = i => laneTop + i * LANE + 18;
+  const bottom = laneTop + 3 * LANE + 4, H = bottom + 22;
+  const nx = x(t);
+  const lanes = ["Event loop", ...(kind === "sync" ? ["Worker thread 1", "Worker thread 2"] : [`await ${NAMES[0]}`, `await ${NAMES[1]}`])];
+
+  let bars = "";
+  const bar = (lane, s, e, fill, text) => {
+    const w = Math.max(x(e) - x(s) - 1, 3);
+    const label = [text, text.split(", ")[0]].find(l => w > l.length * 6.6 + 12);
+    bars += `<rect x="${x(s)}" y="${barY(lane)}" width="${w}" height="22" fill="${fill}"/>`
+      + (label ? `<text x="${x(s) + 7}" y="${barY(lane) + 15}" class="on">${label}</text>` : "");
+  };
+  sim.nodes.forEach((n, i) => {
+    if (sim.inline) return bar(0, n.s, n.e, "var(--block-fill)", `${NAMES[i]}, ${ms(n.e - n.s)}`);
+    bar(i + 1, n.s, n.e, "var(--go-fill)", `${NAMES[i]}, ${ms(n.e - n.s)}`);
+    if (n.stop > n.e) {
+      const w = x(n.stop) - x(n.e);
+      bars += `<rect x="${x(n.e)}" y="${barY(i + 1)}" width="${w}" height="22" fill="url(#hatch-${id})" stroke="var(--muted)"/>`;
+    }
+  });
+  // Event loop hanya dipakai sebentar untuk memulai node dan menerima hasilnya.
+  if (!sim.inline) {
+    for (const at of new Set([0, ...sim.nodes.map(n => n.e)]))
+      bars += `<rect x="${x(at)}" y="${barY(0)}" width="4" height="22" fill="var(--go-fill)"/>`;
+  }
+
+  const pingMarks = pings.map((at, i) => {
+    const y = 24 + i * ROW, out = release(sim, at);
+    if (t < at) return `<rect x="${x(at) - 2}" y="${y + 1}" width="4" height="4" fill="var(--line)"/>`;
+    const waiting = t < out, late = out > at, head = Math.min(t, out);
+    const color = late ? "var(--block-fill)" : "var(--go-fill)";
+    return (late ? `<rect x="${x(at)}" y="${y + 2}" width="${Math.max(x(head) - x(at), 0)}" height="2" fill="${color}"/>` : "")
+      + `<rect x="${x(waiting ? at : out) - 3}" y="${y}" width="6" height="6" fill="${waiting ? "var(--panel)" : color}" stroke="${color}" stroke-width="1.5"/>`;
+  }).join("");
+
+  const tick = horizon > 1300 ? 500 : horizon > 500 ? 250 : 100;
+  let axis = "";
+  for (let v = 0; v <= horizon; v += tick)
+    axis += `<line x1="${x(v)}" x2="${x(v)}" y1="20" y2="${bottom}" stroke="var(--line)"/>
+      <text x="${v ? x(v) : 0}" y="${H - 5}" class="m" text-anchor="${v ? (x(v) > W - 28 ? "end" : "middle") : "start"}">${v}${v ? "" : " ms"}</text>`;
+
+  const track = lanes.map((name, i) => {
+    const unused = sim.inline && i > 0;
+    return `<text x="0" y="${barY(i) - 5}" class="m">${name}${unused ? " (tidak dipakai)" : ""}</text>
+      <rect x="${x(0)}" y="${barY(i)}" width="${x(horizon) - x(0)}" height="22" fill="var(--track)" opacity="${unused ? 0.45 : 1}"/>`;
+  }).join("");
+
+  // Label garis batas selalu di kanan nama lajur "Event loop" supaya tidak bertabrakan.
+  const flip = x(T) > W - 125;
+  const limit = T < horizon
+    ? `<line x1="${x(T)}" x2="${x(T)}" y1="${barY(0) - 4}" y2="${sim.inline ? barY(0) + 26 : bottom}" stroke="${sim.inline ? "var(--ink)" : "var(--block)"}" stroke-width="2" stroke-dasharray="3 3"/>
+       <text x="${flip ? x(T) - 5 : Math.max(x(T) + 5, 72)}" y="${barY(0) - 5}" text-anchor="${flip ? "end" : "start"}" style="fill:var(--block)">${sim.inline ? "timeout diabaikan" : "batas timeout"}</text>` : "";
+
+  return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="width:${W}px" role="img" aria-label="Garis waktu, flow berakhir pada ${ms(sim.end)}">
+    <defs>
+      <clipPath id="clip-${id}"><rect x="0" y="0" width="${nx}" height="${H}"/></clipPath>
+      <pattern id="hatch-${id}" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="7" height="7" fill="var(--panel)"/><rect width="2" height="7" fill="var(--muted)"/></pattern>
+    </defs>
+    ${axis}
+    <text x="0" y="13" class="m">Request lain, masuk tiap ${step} ms</text>
+    ${pingMarks}${track}
+    <g opacity="0.2">${bars}</g><g clip-path="url(#clip-${id})">${bars}</g>
+    ${limit}
+    <line x1="${nx}" x2="${nx}" y1="18" y2="${bottom}" stroke="var(--ink)" stroke-width="2"/>
+  </svg>`;
+}
+
+/* ---------- Penjelasan ---------- */
+function explain(sim) {
+  const { kind, dur, T, pings } = view;
+  const waiting = pings.filter(at => at <= t && t < release(sim, at)).length;
+  if (sim.inline) {
+    if (t < sim.end) {
+      const i = t < sim.nodes[0].e ? 0 : 1;
+      const rest = i === 0 ? ` ${NAMES[1]} belum bisa mulai.` : "";
+      const queue = waiting ? ` ${waiting} request ikut menunggu.` : "";
+      return `Event loop sibuk menjalankan ${NAMES[i]}.${rest}${queue}`;
+    }
+    const ignored = dur.some(d => d > T) ? ` Timeout ${ms(T)} tidak pernah berlaku.` : "";
+    return `Flow selesai, tetapi kedua cabang berjalan bergantian.${ignored}`;
+  }
+  const where = kind === "sync" ? "di worker thread" : "dengan await";
+  if (t < sim.end) {
+    const running = NAMES.filter((_, i) => nodeState(sim, i) === "run");
+    return running.length === 2
+      ? `Kedua node berjalan ${where}. Event loop bebas melayani request lain.`
+      : `${running[0]} masih berjalan ${where}. Event loop tetap bebas.`;
+  }
+  if (!sim.failed) {
+    return kind === "sync"
+      ? "Flow selesai secepat cabang yang paling lama."
+      : "Flow selesai secepat cabang yang paling lama. Node async berperilaku sama di kedua versi.";
+  }
+  const left = NAMES.filter((_, i) => sim.nodes[i].timedOut && t < sim.nodes[i].stop);
+  const late = NAMES.filter((_, i) => sim.nodes[i].timedOut).join(" dan ");
+  const head = `NodeTimeoutException untuk ${late} pada ${ms(T)}.`;
+  if (kind === "async") return `${head} Node async langsung dibatalkan.`;
+  return left.length
+    ? `${head} Thread-nya tidak bisa dihentikan, jadi masih berjalan sampai selesai (bagian bergaris).`
+    : `${head} Thread yang ditinggalkan sudah selesai dan hanya sempat mengubah salinan state.`;
+}
+
+/* ---------- Render dan kontrol ---------- */
+function render() {
+  for (const id of ["before", "after"]) {
+    const sim = view.sims[id], el = $("#" + id);
+    $(".how", el).textContent = view.kind === "async" ? "await func(state)"
+      : id === "before" ? "func(state)" : "await asyncio.to_thread(func, dict(state))";
+    $(".graph", el).innerHTML = drawGraph(sim);
+    const tl = $(".timeline", el);
+    tl.innerHTML = drawTimeline(id, sim, tl.clientWidth);
+    $(".total", el).innerHTML = `${sec(Math.min(t, sim.end))} <small>${t < sim.end ? "berjalan" : sim.failed ? "gagal, timeout" : "selesai"}</small>`;
+    $(".say", el).textContent = explain(sim);
+    const worst = Math.max(...view.pings.map(at => release(sim, at) - at));
+    $(".wait", el).innerHTML = `Request lain menunggu paling lama <b>${ms(worst)}</b>`;
+  }
+  $("#aOut").textContent = ms(view.dur[0]);
+  $("#bOut").textContent = ms(view.dur[1]);
+  $("#tOut").textContent = $("#useT").checked ? ms(+$("#T").value) : "mati";
+  $("#T").disabled = !$("#useT").checked;
+  $("#scrub").max = view.horizon;
+  $("#scrub").value = t;
+  $("#clock").textContent = ms(t);
+  $("#play").textContent = playing ? "Jeda" : t >= view.horizon ? "Ulangi" : "Putar";
+}
+
+function frame(now) {
+  if (!playing) return;
+  t = Math.min(t + (now - lastFrame) * PLAY_RATE, view.horizon);
+  lastFrame = now;
+  if (t >= view.horizon) playing = false;
+  render();
+  requestAnimationFrame(frame);
+}
+function play(from = t) {
+  t = from; playing = true; lastFrame = performance.now();
+  requestAnimationFrame(frame);
+}
+function seek(v) {
+  playing = false;
+  t = Math.max(0, Math.min(v, view.horizon));
+  render();
+}
+
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+// Menggeser durasi langsung menampilkan hasil akhir; mengganti mode memutar ulang.
+for (const id of ["a", "b", "T"]) $("#" + id).addEventListener("input", () => { view = readView(); seek(view.horizon); });
+for (const el of document.querySelectorAll("input[name=kind], #useT"))
+  el.addEventListener("change", () => { view = readView(); calm ? seek(view.horizon) : play(0); });
+$("#scrub").addEventListener("input", e => seek(+e.target.value));
+$("#play").addEventListener("click", () => {
+  if (playing) { playing = false; render(); } else play(t >= view.horizon ? 0 : t);
+});
+for (const tl of document.querySelectorAll(".timeline")) {
+  const drag = e => {
+    const r = tl.getBoundingClientRect();
+    seek(((e.clientX - r.left - 4) / (r.width - 14)) * view.horizon);
+  };
+  tl.addEventListener("pointerdown", e => { tl.setPointerCapture(e.pointerId); drag(e); });
+  tl.addEventListener("pointermove", e => { if (tl.hasPointerCapture(e.pointerId)) drag(e); });
+}
+addEventListener("resize", render);
+
+view = readView();
+// Contoh tautan langsung: #kind=sync&a=500&b=800&T=300&t=400
+const preset = new URLSearchParams(location.hash.slice(1));
+if (preset.size) {
+  if (preset.get("kind") === "async") $("input[value=async]").checked = true;
+  for (const id of ["a", "b"]) if (preset.has(id)) $("#" + id).value = preset.get(id);
+  if (preset.has("T")) { $("#useT").checked = true; $("#T").value = preset.get("T"); }
+  view = readView();
+  seek(preset.has("t") ? +preset.get("t") : view.horizon);
+} else if (calm) seek(view.horizon);
+else { render(); play(0); }
+</script>
+</body>
+</html>
