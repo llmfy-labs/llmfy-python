@@ -15,6 +15,7 @@ from llmfy.llmfy_core.llms.google.generate.googleai_generate_config import (
 from llmfy.llmfy_core.messages.tool_call import ToolCall
 from llmfy.llmfy_core.model_backend import ModelBackend
 from llmfy.llmfy_core.responses.ai_response import AIResponse
+from llmfy.llmfy_core.retry.sdk_retry_config import SDKRetryConfig, google_http_options
 from llmfy.llmfy_core.service_provider import ServiceProvider
 
 
@@ -40,6 +41,7 @@ class GoogleAIGenerateModel(BaseAIModel):
         model: str,
         config: GoogleAIGenerateConfig | None = None,
         api_key: str | None = None,
+        sdk_retry: SDKRetryConfig | None = None,
     ):
         """
         GoogleAIGenerateModel
@@ -49,6 +51,9 @@ class GoogleAIGenerateModel(BaseAIModel):
             config (GoogleAIGenerateConfig, optional): Configuration. Defaults to GoogleAIGenerateConfig().
             api_key (str, optional): Google AI API key. Defaults to the `GOOGLE_API_KEY`
                 environment variable if not provided.
+            sdk_retry (SDKRetryConfig, optional): `google-genai` retry/timeout settings
+                (`HttpOptions.retry_options`, `HttpOptions.timeout`). `connect_timeout`
+                is ignored. Defaults to None (the SDK does not retry by default).
         """
         config = config if config is not None else GoogleAIGenerateConfig()
         if genai is None:
@@ -65,7 +70,12 @@ class GoogleAIGenerateModel(BaseAIModel):
                 "Please provide `GOOGLE_API_KEY` on your environment or pass `api_key`!"
             )
 
-        self.client = genai.Client(api_key=api_key)
+        http_options = google_http_options(sdk_retry)
+        self.client = (
+            genai.Client(api_key=api_key, http_options=http_options)
+            if http_options is not None
+            else genai.Client(api_key=api_key)
+        )
         self.backend = ModelBackend.GOOGLE_GENERATE
         self.provider = ServiceProvider.GOOGLE
         self.model_name = model
@@ -125,9 +135,9 @@ class GoogleAIGenerateModel(BaseAIModel):
         return types.GenerateContentConfig(**config_kwargs)
 
     def __call_googleai(self, params: dict[str, Any]):
-        import httpx
         from google.genai import errors
 
+        from llmfy.exception._httpx_compat import timeout_exception_classes
         from llmfy.exception.exception_handler import handle_google_error
         from llmfy.llmfy_core.llms.google.generate.googleai_generate_usage import (
             track_googleai_usage,
@@ -142,7 +152,7 @@ class GoogleAIGenerateModel(BaseAIModel):
                     config=params["config"],
                 )
                 return response
-            except (errors.APIError, httpx.TimeoutException) as e:
+            except (errors.APIError, *timeout_exception_classes()) as e:
                 raise handle_google_error(e) from e
 
         return _call_googleai_impl(params)
@@ -151,9 +161,9 @@ class GoogleAIGenerateModel(BaseAIModel):
         # Async counterpart of `__call_googleai`, used by `agenerate`. The
         # `google-genai` SDK has no separate async client class — the same
         # `genai.Client` exposes an async surface under `.aio`.
-        import httpx
         from google.genai import errors
 
+        from llmfy.exception._httpx_compat import timeout_exception_classes
         from llmfy.exception.exception_handler import handle_google_error
         from llmfy.llmfy_core.llms.google.generate.googleai_generate_usage import (
             track_googleai_usage,
@@ -168,15 +178,15 @@ class GoogleAIGenerateModel(BaseAIModel):
                     config=params["config"],
                 )
                 return response
-            except (errors.APIError, httpx.TimeoutException) as e:
+            except (errors.APIError, *timeout_exception_classes()) as e:
                 raise handle_google_error(e) from e
 
         return _call_googleai_impl_async(params)
 
     def __call_stream_googleai(self, params: dict[str, Any]):
-        import httpx
         from google.genai import errors
 
+        from llmfy.exception._httpx_compat import timeout_exception_classes
         from llmfy.exception.exception_handler import handle_google_error
         from llmfy.llmfy_core.llms.google.generate.googleai_generate_usage import (
             track_googleai_stream_usage,
@@ -190,7 +200,7 @@ class GoogleAIGenerateModel(BaseAIModel):
                     contents=params["contents"],
                     config=params["config"],
                 )
-            except (errors.APIError, httpx.TimeoutException) as e:
+            except (errors.APIError, *timeout_exception_classes()) as e:
                 raise handle_google_error(e) from e
 
         return _call_stream_googleai_impl(params)
@@ -198,9 +208,9 @@ class GoogleAIGenerateModel(BaseAIModel):
     def __call_stream_googleai_async(self, params: dict[str, Any]):
         # Async counterpart of `__call_stream_googleai`, used by
         # `agenerate_stream`. Same `.aio` async surface as `__call_googleai_async`.
-        import httpx
         from google.genai import errors
 
+        from llmfy.exception._httpx_compat import timeout_exception_classes
         from llmfy.exception.exception_handler import handle_google_error
         from llmfy.llmfy_core.llms.google.generate.googleai_generate_usage import (
             track_googleai_stream_usage_async,
@@ -216,7 +226,7 @@ class GoogleAIGenerateModel(BaseAIModel):
                 )
                 async for chunk in stream:
                     yield chunk
-            except (errors.APIError, httpx.TimeoutException) as e:
+            except (errors.APIError, *timeout_exception_classes()) as e:
                 raise handle_google_error(e) from e
 
         return _call_stream_googleai_impl_async(params)
