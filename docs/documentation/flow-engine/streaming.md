@@ -130,6 +130,8 @@ def tools_executor(state: AppState):
 flow.add_node("tools", tools_executor, stream=True)
 ```
 
+`tools_stream_node` supports sync tools only. If any tool is `async def`, make the node `async def` and iterate with `async for tool in atools_stream_node(...)`, which handles both kinds. `atools_node` is the same for non-streaming nodes.
+
 ## Consuming the Stream
 
 Call `flow.stream()` and iterate with `async for`:

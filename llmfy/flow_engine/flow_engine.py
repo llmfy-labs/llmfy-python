@@ -175,10 +175,12 @@ class FlowEngine:
 
         Args:
             name (str): Name of the node
-            func (Callable): Function to execute (can be sync or async)
+            func (Callable): Function to execute (can be sync or async). A sync function runs in a
+                worker thread, on a shallow copy of the state; use `async def` to run on the event loop.
             stream (bool): Node is use stream or not, if node use streaming set to True. Defaults to False.
             retry (RetryPolicy | None): Retry behavior for transient failures. Defaults to no retry.
-            timeout (float | None): Per-attempt timeout in seconds. Defaults to no timeout.
+            timeout (float | None): Per-attempt timeout in seconds (per chunk for a streaming node).
+                Defaults to no timeout. A timed-out sync function is abandoned, not killed.
         """
         if name in (START, END):
             raise GraphValidationException(f"Cannot add node with reserved name: {name}")

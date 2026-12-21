@@ -44,6 +44,15 @@ def sync_node(state: AppState) -> dict:
     return {"status": "sync"}
 ```
 
+An `async def` node runs on the event loop. A sync node (or sync generator) runs in a **worker thread**, so blocking I/O inside it doesn't hold up the event loop or sibling branches. For a sync node this means:
+
+- Parallel sync branches run at the same time, so shared objects they use must be thread-safe.
+- `state` is a shallow copy — return your updates instead of assigning to `state`, and don't mutate nested objects in place.
+- There is no running event loop, and thread-bound objects (e.g. a default `sqlite3` connection opened elsewhere) can't be used.
+- `ContextVar`s set by the caller are visible, but a value the node sets isn't visible to later nodes.
+
+Declare the node `async def` to keep it on the event loop. Sync condition functions and hooks still run on the event loop, so keep them fast.
+
 ## Direct Edges
 
 A direct edge routes unconditionally from one node to another:
@@ -247,6 +256,9 @@ flow.add_node("slow", slow_node, timeout=0.05)  # seconds, per attempt
 ```
 
 `RetryPolicy(max_attempts=1, backoff_seconds=0.0, backoff_multiplier=2.0, retry_on=(Exception,))` — `max_attempts=1` (the default) means no retry. Backoff is exponential: `backoff_seconds * backoff_multiplier ** (attempt - 1)`. On exhaustion, a failure raises `NodeExecutionException` (or `NodeTimeoutException` for a timed-out attempt) rather than the node's raw exception. Under a dynamic fan-out, retry/timeout apply **per branch** independently.
+
+!!! warning "Timeouts on sync nodes"
+    A sync node's thread can't be killed. On timeout it is abandoned and runs to completion in the background, so with `retry` two attempts can overlap. Make its side effects idempotent, or set timeouts on the underlying client.
 
 ## Hooks
 

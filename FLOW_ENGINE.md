@@ -119,6 +119,18 @@ flow.add_node(
 
 A node function returns a `dict` of updates (or `None`/`{}` for no update) — never the full state. `START`/`END` are reserved names and cannot be used as a node name.
 
+### Sync vs async nodes
+
+An `async def` node runs on the event loop. A sync node (or sync generator) runs in a **worker thread**, so blocking I/O inside it doesn't hold up the event loop or sibling branches. Prefer `async def` for I/O (`await llm.achat(...)`, not `llm.chat(...)`); a sync node is fine for blocking libraries. What running in a thread means for a sync node:
+
+- Parallel sync branches really do run at the same time — guard any global or shared client that isn't thread-safe.
+- `state` is a shallow copy: assigning `state["x"] = ...` has no effect on the workflow, so return the update instead. Nested objects are still shared, so don't mutate them in place.
+- There is no running event loop (`asyncio.get_running_loop()` raises), and thread-bound objects such as a default `sqlite3` connection opened elsewhere can't be used.
+- `ContextVar`s set by the caller are visible, but a value the node sets isn't visible to later nodes.
+- Threads come from asyncio's default executor, whose size is limited; further sync nodes queue, and that wait counts toward `timeout`.
+
+To opt out, declare the node `async def`. Condition functions and hooks, when sync, still run on the event loop — keep them fast.
+
 ## Edges
 
 ```python
@@ -240,6 +252,8 @@ flow.add_node("slow", slow_node, timeout=0.05)  # seconds, per attempt
 
 Under a dynamic fan-out, retry/timeout apply **per branch** independently.
 
+`timeout` covers sync and async nodes alike; for a streaming node it limits the wait for each chunk. An async node is cancelled on timeout, but a **sync node's thread can't be killed**: it is abandoned and runs to completion in the background. With `retry`, two attempts of a sync node can therefore overlap, so make its side effects idempotent, or set timeouts on the underlying client instead.
+
 ## Hooks
 
 ```python
@@ -266,7 +280,13 @@ flow = FlowEngine(
 `llmfy/flow_engine/helper/` ships the pieces a tool-calling agent node needs, so you don't hand-roll them (used throughout `flowengine_agent_*.py`):
 
 ```python
-from llmfy import tools_node, tools_stream_node, tool_trim_messages
+from llmfy import (
+    atools_node,
+    atools_stream_node,
+    tool_trim_messages,
+    tools_node,
+    tools_stream_node,
+)
 ```
 
 **`tools_node(messages, registry)`** — non-streaming tool executor. Reads `messages[-1].tool_calls`, runs each through a `ToolRegistry` (`llmfy_core/tools/`), and returns the resulting `list[Message]` (`role=Role.TOOL`) to merge back into state:
@@ -282,7 +302,7 @@ flow.add_node("tools", tools_executor)
 **`tools_stream_node(messages, registry)`** — the streaming counterpart: a generator yielding one `ToolNodeStreamResponse(type=EXECUTING, name=..., arguments=...)` before each tool call runs, then `ToolNodeStreamResponse(type=RESULT, name=..., arguments=..., result=<Message>)` after — so a `stream=True` node can surface "now calling X" to the UI before the result is known:
 
 ```python
-async def tools_executor(state: AppState):
+def tools_executor(state: AppState):
     for event in tools_stream_node(messages=state["messages"], registry=tool_registry):
         if event.type == ToolNodeStreamType.EXECUTING:
             yield NodeStreamResponse(type=NodeStreamType.STREAM, content=event)
@@ -294,7 +314,17 @@ async def tools_executor(state: AppState):
 flow.add_node("tools", tools_executor, stream=True)
 ```
 
-Both helpers execute every pending tool call from the last message **sequentially, in one node**. To run several tool calls from the same turn **concurrently** instead, dispatch one `Send` per call to a single-tool-call node (see [Dynamic fan-out](#dynamic-fan-out-send) and `flowengine_agent_advance_example.py`) rather than looping inside a `tools_node`-style node.
+**`atools_node` / `atools_stream_node`** — the async versions, for `async def` nodes. They await `async def` tools and run sync tools in a worker thread, so either kind of tool works. The two sync helpers above support sync tools only:
+
+```python
+async def tools_executor(state: AppState) -> dict:
+    results = await atools_node(messages=state["messages"], registry=tool_registry)
+    return {"messages": results}
+
+# streaming node: `async for event in atools_stream_node(...)`
+```
+
+All four helpers execute every pending tool call from the last message **sequentially, in one node**. To run several tool calls from the same turn **concurrently** instead, dispatch one `Send` per call to a single-tool-call node (see [Dynamic fan-out](#dynamic-fan-out-send) and `flowengine_agent_advance_example.py`) rather than looping inside a `tools_node`-style node.
 
 **`tool_trim_messages(messages)`** — a history-trimming function safe to call before an LLM call (or before checkpointing) that always keeps an in-flight tool-call cycle intact: it protects every message from the last tool-calling `ASSISTANT` message onward whenever a tool call is still pending a result, or the last message *is* a tool result, and otherwise aggressively trims down to `messages[-1:]`. This is what closes the "long-running session" gap noted under [Checkpointing & resume](#checkpointing--resume) — run it on `state["messages"]` before it's persisted:
 

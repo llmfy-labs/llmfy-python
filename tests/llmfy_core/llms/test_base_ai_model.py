@@ -1,5 +1,7 @@
 """Unit tests for llmfy/llmfy_core/llms/base_ai_model.py."""
 
+from contextvars import ContextVar
+
 import pytest
 
 from llmfy.llmfy_core.llms.base_ai_model import BaseAIModel, sync_gen_to_async
@@ -59,3 +61,20 @@ async def test_sync_gen_to_async_propagates_exception_raised_inside_generator():
         async for item in sync_gen_to_async(failing_gen()):
             results.append(item)
     assert results == [1]
+
+
+@pytest.mark.asyncio
+async def test_sync_gen_to_async_keeps_context_vars_across_yields():
+    var: ContextVar[str] = ContextVar("var", default="unset")
+
+    def gen():
+        token = var.set("inside")
+        yield var.get()
+        yield var.get()
+        # reset() raises unless it runs in the same context as set().
+        var.reset(token)
+        yield var.get()
+
+    results = [item async for item in sync_gen_to_async(gen())]
+    assert results == ["inside", "inside", "unset"]
+    assert var.get() == "unset"

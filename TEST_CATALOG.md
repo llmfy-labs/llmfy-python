@@ -144,6 +144,7 @@ Each section names its source test file(s) so behavior and proof stay linked.
 - [x] `execute_tool(name, arguments)` calls the registered function via dict lookup + keyword-argument spread — never `eval`/dynamic-attribute-lookup on an arbitrary object.
 - [x] **Security**: calling with an unregistered name — including deliberately hostile names like `__import__`, `os.system`, or a path-traversal-shaped string — always raises a clean "tool not found" error and never executes anything.
 - [x] A tool call with missing/wrong arguments raises a plain `TypeError` from the underlying function, unwrapped — the registry does not catch or reinterpret it.
+- [x] `aexecute_tool` awaits an `async def` tool on the event loop, runs a sync tool in a worker thread, and raises the same "tool not found" error for an unregistered name.
 
 ## Usage tracking
 *`tests/llmfy_core/usage/`*
@@ -171,6 +172,9 @@ Each section names its source test file(s) so behavior and proof stay linked.
 - [x] `to_dict()` produces a stable nested summary shape (`total_request`, `tokens.*`, `costs.*` including a human-formatted trimmed-decimal cost string, `cache.*`, `details`).
 - [x] The human-readable `repr()` omits its "Cache:" section entirely when no cache activity has occurred, and omits the per-request "backend:" line for embedding entries (which have no backend, only a provider).
 - [x] `reset()` zeroes every running counter and clears history lists, but **does not** touch the loaded pricing tables — pricing persists across a reset.
+
+**Thread safety** (`test_llmfy_usage.py`)
+- [x] Concurrent `update()` calls from several threads never interleave, and a usage object can still be deep-copied.
 
 **Usage-tracker context manager** (`test_usage_tracker.py`)
 - [x] `with llmfy_usage_tracker() as usage:` yields a fresh tracker instance and installs it into the ambient/thread-local context; the tracker is retrievable from inside the `with` block via that same context mechanism.
@@ -375,6 +379,11 @@ formatting-specific logic is already covered above.
 **Timeout**
 - [x] A node exceeding its configured per-attempt `timeout` raises `NodeTimeoutException` carrying `node_name` and `timeout_seconds`.
 
+**Sync nodes run in worker threads**
+- [x] A sync node and a sync streaming generator run off the event-loop thread; the event loop stays responsive while one blocks, and sync branches of a static fan-out run at the same time.
+- [x] `timeout` applies to a sync node and a sync generator. The abandoned thread runs to completion, but works on a shallow copy, so its late `state[...] = ...` writes never reach the run's state.
+- [x] An exception raised in a sync node keeps its original type, so `retry_on` still matches it; a `ContextVar` set by the caller is visible inside the node.
+
 **Hooks**
 - [x] `on_node_start`/`on_node_end` each fire exactly once per node, in order, with the expected `(name, state)`/`(name, state, updates)` arguments; `on_error` fires with `(name, exception_type)` and the exception still propagates afterward (the hook observes, never suppresses).
 
@@ -449,6 +458,7 @@ formatting-specific logic is already covered above.
 - [x] `tools_node` executes every pending tool call from the last message via the registry and returns one `Message(role=TOOL)` per call, matching each call's `tool_call_id`; with no pending tool calls it returns an empty list.
 - [x] `tools_node` does not mutate the caller's input `messages` list (works off a defensive deep copy).
 - [x] `tools_stream_node` yields `EXECUTING` (name + arguments) before each tool call runs, then `RESULT` (carrying the `Message`) after — and yields nothing at all when there are no pending tool calls.
+- [x] `atools_node`/`atools_stream_node` produce the same results/event order as their sync counterparts, one call after another, for a mix of `async def` and sync tools in one message.
 
 ## FlowEngine: streaming response types
 *`tests/flow_engine/stream/`*

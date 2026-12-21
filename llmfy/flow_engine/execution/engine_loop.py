@@ -40,6 +40,7 @@ from llmfy.flow_engine.stream.node_stream_response import (
     NodeStreamResponse,
     NodeStreamType,
 )
+from llmfy.llmfy_core.llms.base_ai_model import sync_gen_to_async
 
 
 def apply_reducers(
@@ -638,14 +639,15 @@ class EngineLoop:
 
         if inspect.iscoroutinefunction(func):
             coro = func(state)
-            result = (
-                await asyncio.wait_for(coro, timeout=node.timeout)
-                if node.timeout
-                else await coro
-            )
         else:
-            result = func(state)
+            # A sync node runs in a worker thread so it can't block the event
+            # loop, sibling branches, or its own timeout. It gets a shallow
+            # copy because the loop may merge a sibling's updates into the
+            # live state while it runs, and because a timed-out thread can't
+            # be killed and must not keep writing to that state.
+            coro = asyncio.to_thread(func, dict(state))
 
+        result = await asyncio.wait_for(coro, timeout=node.timeout or None)
         return result or {}
 
     async def _execute_stream_node_with_policy(
@@ -692,31 +694,24 @@ class EngineLoop:
 
         if inspect.isasyncgenfunction(func):
             agen = func(state)
-            while True:
-                try:
-                    chunk = (
-                        await asyncio.wait_for(agen.__anext__(), timeout=node.timeout)
-                        if node.timeout
-                        else await agen.__anext__()
-                    )
-                except StopAsyncIteration:
-                    break
-                if not isinstance(chunk, NodeStreamResponse):
-                    raise GraphValidationException(
-                        f"Stream response in node '{node.name}' must use `NodeStreamResponse`"
-                    )
-                yield chunk
-
         elif inspect.isgeneratorfunction(func):
-            for chunk in func(state):
-                if not isinstance(chunk, NodeStreamResponse):
-                    raise GraphValidationException(
-                        f"Stream response in node '{node.name}' must use `NodeStreamResponse`"
-                    )
-                yield chunk
-
+            # Worker thread + shallow copy: see `_call_node_once`.
+            agen = sync_gen_to_async(func(dict(state)))
         else:
             raise GraphValidationException(
                 f"Function in node '{node.name}' is not a stream generator. "
                 "Please yield `NodeStreamResponse`."
             )
+
+        while True:
+            try:
+                chunk = await asyncio.wait_for(
+                    agen.__anext__(), timeout=node.timeout or None
+                )
+            except StopAsyncIteration:
+                break
+            if not isinstance(chunk, NodeStreamResponse):
+                raise GraphValidationException(
+                    f"Stream response in node '{node.name}' must use `NodeStreamResponse`"
+                )
+            yield chunk

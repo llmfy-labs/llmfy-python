@@ -1,6 +1,7 @@
 import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Generator
+from contextvars import copy_context
 from typing import Any
 
 from llmfy.llmfy_core.model_backend import ModelBackend
@@ -16,10 +17,15 @@ async def sync_gen_to_async(sync_gen: Generator) -> AsyncGenerator[Any, None]:
     event loop, while still yielding items as they arrive rather than
     buffering the whole stream before returning anything.
 
-    Shared by `BaseAIModel.agenerate_stream`'s default and `LLMfy`'s
-    streaming async wrappers.
+    Every step runs in one shared copy of the caller's context, so a
+    `ContextVar` the generator sets (e.g. via `llmfy_usage_tracker()`) is
+    still set after its next `yield`.
+
+    Used by `FlowEngine` for sync streaming nodes, and available to
+    `BaseAIModel.agenerate_stream` implementations.
     """
     _exhausted = object()
+    context = copy_context()
     it = iter(sync_gen)
     while True:
         # `next(it, default)` rather than a bare `next(it)` + catching
@@ -27,7 +33,7 @@ async def sync_gen_to_async(sync_gen: Generator) -> AsyncGenerator[Any, None]:
         # propagates back via the Future's exception slot, and asyncio
         # forbids StopIteration there (PEP 479) — it'd surface as an opaque
         # RuntimeError instead of ending the loop.
-        item = await asyncio.to_thread(next, it, _exhausted)
+        item = await asyncio.to_thread(context.run, next, it, _exhausted)
         if item is _exhausted:
             break
         yield item
