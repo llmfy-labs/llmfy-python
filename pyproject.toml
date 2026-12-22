@@ -36,9 +36,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/llmfy-labs/llmfy-python"
-Repository = "https://github.com/llmfy-labs/llmfy-python"
-Issues = "https://github.com/llmfy-labs/llmfy-python/issues"
+Homepage = "https://github.com/n-fy/llmfy-python"
+Repository = "https://github.com/n-fy/llmfy-python"
+Issues = "https://github.com/n-fy/llmfy-python/issues"
 
 [project.optional-dependencies]
 openai = ["openai"]

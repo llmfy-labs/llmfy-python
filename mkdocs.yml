@@ -205,6 +205,6 @@ extra:
 extra_css:
   - stylesheets/extra.css
 
-repo_url: https://github.com/llmfy-labs/llmfy-python
+repo_url: https://github.com/n-fy/llmfy-python
 
 copyright: LLMfy | framework for building and integrating LLM-powered applications.
